@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { MotionConfig } from 'framer-motion';
 import { CustomerOrderingView } from './components/CustomerOrderingView.tsx';
 import { AdminDashboardView } from './components/AdminDashboardView.tsx';
 
@@ -33,9 +34,13 @@ export default function App() {
     window.scrollTo({ top: 0 });
   }
 
-  if (route === 'admin') {
-    return <AdminDashboardView onBackToCustomer={() => navigateTo('customer')} />;
-  }
-
-  return <CustomerOrderingView onOpenAdmin={() => navigateTo('admin')} />;
+  return (
+    <MotionConfig reducedMotion="user">
+      {route === 'admin' ? (
+        <AdminDashboardView onBackToCustomer={() => navigateTo('customer')} />
+      ) : (
+        <CustomerOrderingView onOpenAdmin={() => navigateTo('admin')} />
+      )}
+    </MotionConfig>
+  );
 }

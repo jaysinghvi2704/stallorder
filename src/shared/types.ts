@@ -22,6 +22,20 @@ export interface OrderItem {
 export type OrderSource = 'qr' | 'counter';
 export type PaymentMethod = 'cash' | 'upi' | null;
 export type PaymentStatus = 'pending' | 'paid';
+export type OrderLifecycleStatus =
+  | 'Pending'
+  | 'Accepted'
+  | 'Preparing'
+  | 'Ready'
+  | 'Completed'
+  | 'Cancelled';
+
+export interface PublicConfig {
+  supabaseUrl: string;
+  supabaseAnonKey: string;
+  upiId: string | null;
+  upiPayeeName: string | null;
+}
 
 export interface OrderRecord {
   id: string;
@@ -35,6 +49,7 @@ export interface OrderRecord {
   orderSource: OrderSource;
   paymentMethod: PaymentMethod;
   paymentStatus: PaymentStatus;
+  orderStatus: OrderLifecycleStatus;
   acknowledged: boolean;
   createdAt: string;
   updatedAt: string;

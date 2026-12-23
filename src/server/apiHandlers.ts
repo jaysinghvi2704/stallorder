@@ -168,10 +168,15 @@ export async function handlePlaceOrder(req: ApiRequest, res: ApiResponse): Promi
   }
   try {
     const body = await readJsonBody(req);
+    const rawMethod = body['paymentMethod'];
+    const paymentMethod =
+      rawMethod === 'cash' || rawMethod === 'upi' ? rawMethod : undefined;
+
     const order = await getStore().placeCustomerOrder({
       customerName: body['customerName'] as string,
       customerMobile: body['customerMobile'] as string,
       items: body['items'] as Array<{ itemId: string; quantity: number }>,
+      paymentMethod,
       idempotencyKey: body['idempotencyKey'] as string,
     });
 
@@ -188,6 +193,7 @@ export async function handlePlaceOrder(req: ApiRequest, res: ApiResponse): Promi
         orderSource: order.orderSource,
         paymentMethod: order.paymentMethod,
         paymentStatus: order.paymentStatus,
+        orderStatus: order.orderStatus,
         createdAt: order.createdAt,
       },
     });

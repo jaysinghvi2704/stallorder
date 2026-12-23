@@ -643,7 +643,7 @@ export function AdminDashboardView({ onBackToCustomer }: AdminDashboardViewProps
           <div className="flex items-center justify-between gap-4 mb-6">
             <div>
               <p className="text-xs font-semibold text-orange-400 uppercase tracking-wider">
-                Pushp Baal Mela 6.0
+                THE FOOD CORNER · Pushp Baal Mela 6.0
               </p>
               <h1 className="font-display text-2xl font-bold text-white mt-1">
                 Admin Dashboard Login
@@ -721,7 +721,7 @@ export function AdminDashboardView({ onBackToCustomer }: AdminDashboardViewProps
         <div className="max-w-[1400px] mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
           <div className="flex items-center gap-6 min-w-0">
             <span className="font-display font-bold text-lg tracking-tight text-white whitespace-nowrap shrink-0">
-              Pushp Baal Mela 6.0 · Admin
+              THE FOOD CORNER · Admin
             </span>
 
             <div
@@ -1444,7 +1444,8 @@ export function AdminDashboardView({ onBackToCustomer }: AdminDashboardViewProps
             </div>
             <div className="bg-[#FFFBF5] border border-stone-200 rounded-2xl p-6 inline-flex flex-col items-center">
               <QRCodeSVG value={customerOrderingUrl} size={200} />
-              <p className="font-display font-bold text-stone-900 mt-4">Pushp Baal Mela 6.0</p>
+              <p className="font-display font-bold text-stone-900 mt-4">THE FOOD CORNER</p>
+              <p className="text-xs font-semibold text-orange-700 mt-0.5">Pushp Baal Mela 6.0</p>
               <p className="text-xs text-stone-600 mt-1">Scan to view menu & order</p>
             </div>
             <p className="text-xs text-slate-500 break-all mt-4">{customerOrderingUrl}</p>

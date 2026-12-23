@@ -1,35 +1,43 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { AnimatePresence, motion } from 'framer-motion';
 import {
-  CheckCircle2,
+  ArrowRight,
+  Calendar,
+  MapPin,
   Minus,
   Plus,
+  Search,
   ShoppingBag,
   Sparkles,
   Trash2,
   X,
-  ArrowRight,
-  ChevronLeft,
 } from 'lucide-react';
-import type { MenuItem, OrderRecord } from '../shared/types.ts';
+import type { MenuItem, OrderRecord, PublicConfig } from '../shared/types.ts';
 import { fetchJson } from '../lib/apiClient.ts';
-import { MenuArtwork } from './MenuArtwork.tsx';
+import { HERO_FOOD_CORNER_IMAGE, MenuArtwork } from './MenuArtwork.tsx';
+import { CarnivalBuntingDivider, EmptyCartIllustration } from './FoodCornerIllustrations.tsx';
+import { CheckoutView, type CartEntry } from './CheckoutView.tsx';
+import { OrderConfirmationView } from './OrderConfirmationView.tsx';
 
 interface CustomerOrderingViewProps {
   onOpenAdmin: () => void;
 }
 
-interface PlateEntry {
-  item: MenuItem;
-  quantity: number;
-}
+type ViewStep = 'menu' | 'checkout' | 'confirmation';
 
-const LAST_ORDER_STORAGE_KEY = 'pbm6_last_customer_order';
+const CART_STORAGE_KEY = 'tfc_cart_v1';
+const LAST_ORDER_KEY = 'pbm6_last_customer_order';
+const POPULAR_SLUGS = [
+  'brownie-ice-cream',
+  'flavoured-cold-coffee',
+  'khakra-pizza',
+  'mint-mojito-soda',
+];
 
 function createUuid(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return crypto.randomUUID();
   }
-  // RFC4122 v4 fallback
   return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
     const r = (Math.random() * 16) | 0;
     const v = c === 'x' ? r : (r & 0x3) | 0x8;
@@ -37,1043 +45,1148 @@ function createUuid(): string {
   });
 }
 
+function loadSavedCart(): Record<string, number> {
+  try {
+    const raw = localStorage.getItem(CART_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const cleaned: Record<string, number> = {};
+    for (const [id, qty] of Object.entries(parsed as Record<string, unknown>)) {
+      const n = Number(qty);
+      if (id && Number.isInteger(n) && n > 0 && n <= 20) {
+        cleaned[id] = n;
+      }
+    }
+    return cleaned;
+  } catch {
+    return {};
+  }
+}
+
+interface CartPanelContentProps {
+  cartEntries: CartEntry[];
+  cartCount: number;
+  cartTotal: number;
+  confirmClear: boolean;
+  setConfirmClear: (value: boolean) => void;
+  onUpdateQuantity: (itemId: string, delta: number) => void;
+  onRemoveItem: (itemId: string) => void;
+  onClearCart: () => void;
+  onCheckout: () => void;
+  onBrowseMenu: () => void;
+}
+
+function CartPanelContent({
+  cartEntries,
+  cartCount,
+  cartTotal,
+  confirmClear,
+  setConfirmClear,
+  onUpdateQuantity,
+  onRemoveItem,
+  onClearCart,
+  onCheckout,
+  onBrowseMenu,
+}: CartPanelContentProps) {
+  if (cartEntries.length === 0) {
+    return (
+      <div className="py-10 px-4 text-center flex flex-col items-center">
+        <EmptyCartIllustration className="w-40 h-28" />
+        <p className="font-display text-lg font-bold text-[#2B1810] mt-2">
+          Your tray is empty
+        </p>
+        <p className="text-sm text-[#6B5347] mt-1 max-w-[240px]">
+          Add fresh coffees, mojitos, brownies, or quick bites to get started.
+        </p>
+        <button
+          type="button"
+          onClick={onBrowseMenu}
+          className="mt-5 min-h-[44px] px-5 rounded-xl bg-[#FDF8F0] hover:bg-[#F6EDE0] border border-[#E9DFD1] text-sm font-semibold text-[#2B1810] transition-colors"
+        >
+          Browse Menu
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex flex-col h-full">
+      <div className="flex items-center justify-between gap-2 pb-3 border-b border-[#E9DFD1]">
+        <span className="font-mono tabular-nums text-xs font-semibold text-[#6B5347]">
+          {cartCount} {cartCount === 1 ? 'item' : 'items'} selected
+        </span>
+        {confirmClear ? (
+          <div className="inline-flex items-center gap-2 text-xs">
+            <span className="text-[#6B5347] font-medium">Clear all?</span>
+            <button
+              type="button"
+              onClick={onClearCart}
+              className="font-bold text-red-700 hover:underline min-h-[32px] px-1"
+            >
+              Yes
+            </button>
+            <button
+              type="button"
+              onClick={() => setConfirmClear(false)}
+              className="font-semibold text-[#6B5347] hover:text-[#2B1810] min-h-[32px] px-1"
+            >
+              No
+            </button>
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={() => setConfirmClear(true)}
+            className="inline-flex items-center gap-1 text-xs font-semibold text-[#6B5347] hover:text-red-700 transition-colors min-h-[32px]"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            <span>Clear</span>
+          </button>
+        )}
+      </div>
+
+      <ul className="divide-y divide-[#F0E6D8] overflow-y-auto max-h-[48vh] lg:max-h-[42vh] pr-1">
+        {cartEntries.map(({ item, quantity, lineTotal }) => (
+          <li key={item.id} className="py-3.5 flex items-center justify-between gap-3">
+            <div className="min-w-0 flex-1">
+              <p className="text-sm font-semibold text-[#2B1810] leading-snug line-clamp-1">
+                {item.name}
+              </p>
+              <div className="flex items-center gap-2 mt-0.5">
+                <span className="font-mono tabular-nums text-xs text-[#6B5347]">
+                  ₹{item.price} each
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onRemoveItem(item.id)}
+                  className="text-[11px] font-medium text-[#8C7567] hover:text-red-700 underline underline-offset-2"
+                >
+                  Remove
+                </button>
+              </div>
+            </div>
+
+            <div className="flex flex-col items-end gap-1.5 shrink-0">
+              <div className="inline-flex items-center rounded-lg border border-[#D8CBB8] bg-[#FDF8F0] overflow-hidden">
+                <button
+                  type="button"
+                  aria-label={`Decrease ${item.name}`}
+                  onClick={() => onUpdateQuantity(item.id, -1)}
+                  className="w-8 h-8 flex items-center justify-center text-[#2B1810] hover:bg-[#EFE3D2] transition-colors"
+                >
+                  <Minus className="w-3.5 h-3.5" />
+                </button>
+                <span className="w-7 text-center font-mono tabular-nums text-xs font-bold text-[#2B1810]">
+                  {quantity}
+                </span>
+                <button
+                  type="button"
+                  aria-label={`Increase ${item.name}`}
+                  onClick={() => onUpdateQuantity(item.id, 1)}
+                  className="w-8 h-8 flex items-center justify-center text-[#2B1810] hover:bg-[#EFE3D2] transition-colors"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              <span className="font-mono tabular-nums text-xs font-bold text-[#2B1810]">
+                ₹{lineTotal}
+              </span>
+            </div>
+          </li>
+        ))}
+      </ul>
+
+      <div className="pt-4 mt-auto border-t border-[#E9DFD1] space-y-3">
+        <div className="flex items-baseline justify-between">
+          <span className="text-sm font-medium text-[#6B5347]">Total</span>
+          <span className="font-mono tabular-nums text-2xl font-bold text-[#2B1810]">
+            ₹{cartTotal}
+          </span>
+        </div>
+        <button
+          type="button"
+          onClick={onCheckout}
+          className="w-full min-h-[48px] rounded-xl bg-[#C85F1E] hover:bg-[#A84D15] active:scale-[0.99] text-white font-display font-bold text-sm shadow-[0_6px_16px_rgba(200,95,30,0.24)] transition-all inline-flex items-center justify-center gap-2"
+        >
+          <span>Proceed to Checkout</span>
+          <ArrowRight className="w-4 h-4" />
+        </button>
+      </div>
+    </div>
+  );
+}
+
+interface MenuCardProps {
+  item: MenuItem;
+  qty: number;
+  onAdd: (item: MenuItem) => void;
+  onUpdateQty: (itemId: string, delta: number) => void;
+  index?: number;
+}
+
+function MenuCard({ item, qty, onAdd, onUpdateQty, index = 0 }: MenuCardProps) {
+  return (
+    <motion.article
+      initial={{ opacity: 0, y: 14 }}
+      whileInView={{ opacity: 1, y: 0 }}
+      viewport={{ once: true, amount: 0.15 }}
+      transition={{ duration: 0.28, delay: Math.min(index * 0.04, 0.2), ease: [0.16, 1, 0.3, 1] }}
+      className="group bg-white border border-[#E9DFD1] rounded-2xl overflow-hidden flex flex-col h-full shadow-[0_4px_18px_rgba(43,24,16,0.03)] hover:shadow-[0_12px_28px_rgba(43,24,16,0.08)] hover:border-[#D4C2AE] transition-all duration-200"
+    >
+      <div className="relative aspect-[4/3] w-full overflow-hidden">
+        <MenuArtwork item={item} className="w-full h-full" />
+        {!item.isAvailable && (
+          <div className="absolute inset-0 bg-[#2B1810]/60 backdrop-blur-[1px] flex items-center justify-center">
+            <span className="text-xs font-bold uppercase tracking-[0.14em] text-[#FDF8F0]">
+              Sold Out
+            </span>
+          </div>
+        )}
+      </div>
+
+      <div className="p-4 sm:p-5 flex flex-col flex-1">
+        <p className="text-[11px] font-semibold uppercase tracking-[0.1em] text-[#C85F1E]">
+          {item.category}
+        </p>
+        <h3 className="font-display text-base sm:text-lg font-bold text-[#2B1810] leading-snug mt-1">
+          {item.name}
+        </h3>
+        <p className="text-sm text-[#6B5347] leading-relaxed mt-1.5 line-clamp-2 flex-1">
+          {item.description}
+        </p>
+
+        <div className="mt-4 pt-3.5 border-t border-[#F0E6D8] flex items-center justify-between gap-3">
+          <span className="font-mono tabular-nums text-lg font-bold text-[#2B1810]">
+            ₹{item.price}
+          </span>
+
+          {!item.isAvailable ? (
+            <span className="text-xs font-semibold text-[#8C7567]">Unavailable</span>
+          ) : qty === 0 ? (
+            <motion.button
+              type="button"
+              whileTap={{ scale: 0.96 }}
+              onClick={() => onAdd(item)}
+              className="min-h-[44px] px-4 rounded-xl bg-[#2B1810] hover:bg-[#C85F1E] text-[#FDF8F0] text-sm font-semibold inline-flex items-center gap-1.5 transition-colors"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Add</span>
+            </motion.button>
+          ) : (
+            <div className="inline-flex items-center min-h-[44px] rounded-xl bg-[#C85F1E] text-white overflow-hidden shadow-[0_4px_12px_rgba(200,95,30,0.25)]">
+              <button
+                type="button"
+                aria-label={`Remove one ${item.name}`}
+                onClick={() => onUpdateQty(item.id, -1)}
+                className="w-10 h-[44px] flex items-center justify-center hover:bg-[#A84D15] transition-colors"
+              >
+                <Minus className="w-4 h-4" />
+              </button>
+              <span className="w-7 text-center font-mono tabular-nums text-sm font-bold">
+                {qty}
+              </span>
+              <button
+                type="button"
+                aria-label={`Add one more ${item.name}`}
+                onClick={() => onUpdateQty(item.id, 1)}
+                className="w-10 h-[44px] flex items-center justify-center hover:bg-[#A84D15] transition-colors"
+              >
+                <Plus className="w-4 h-4" />
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+    </motion.article>
+  );
+}
+
+function MenuSkeletonGrid() {
+  return (
+    <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-5">
+      {Array.from({ length: 6 }).map((_, i) => (
+        <div
+          key={i}
+          className="bg-white border border-[#E9DFD1] rounded-2xl overflow-hidden animate-pulse"
+        >
+          <div className="aspect-[4/3] bg-[#F0E6D8]" />
+          <div className="p-5 space-y-3">
+            <div className="h-3 w-16 bg-[#F0E6D8] rounded" />
+            <div className="h-5 w-3/4 bg-[#E9DFD1] rounded" />
+            <div className="h-3.5 w-full bg-[#F0E6D8] rounded" />
+            <div className="pt-3 flex items-center justify-between">
+              <div className="h-6 w-12 bg-[#E9DFD1] rounded" />
+              <div className="h-10 w-24 bg-[#E9DFD1] rounded-xl" />
+            </div>
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export function CustomerOrderingView({ onOpenAdmin }: CustomerOrderingViewProps) {
   const [menu, setMenu] = useState<MenuItem[]>([]);
-  const [menuLoading, setMenuLoading] = useState(true);
+  const [loadingMenu, setLoadingMenu] = useState(true);
   const [menuError, setMenuError] = useState<string | null>(null);
+  const [publicConfig, setPublicConfig] = useState<PublicConfig | null>(null);
 
-  const [activeCategory, setActiveCategory] = useState<string>('All Items');
-  const [plate, setPlate] = useState<Record<string, number>>({});
-  const [fusionDraft, setFusionDraft] = useState<Record<string, number>>({});
+  const [activeCategory, setActiveCategory] = useState<string>('ALL');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [cart, setCart] = useState<Record<string, number>>(loadSavedCart);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [confirmClear, setConfirmClear] = useState(false);
+  const [viewStep, setViewStep] = useState<ViewStep>('menu');
 
-  const [plateDrawerOpen, setPlateDrawerOpen] = useState(false);
-  const [viewStage, setViewStage] = useState<'browse' | 'checkout' | 'confirmed'>('browse');
+  // Toast feedback on item add
+  const [toastText, setToastText] = useState<string | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const [cartBump, setCartBump] = useState(0);
 
+  // Checkout state
   const [customerName, setCustomerName] = useState('');
   const [customerMobile, setCustomerMobile] = useState('');
+  const [paymentMethod, setPaymentMethod] = useState<'cash' | 'upi'>('cash');
   const [formError, setFormError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+
+  // Reused on retry to prevent duplicate orders; regenerated on cart change or after confirmation
   const [idempotencyKey, setIdempotencyKey] = useState<string>(() => createUuid());
   const [confirmedOrder, setConfirmedOrder] = useState<OrderRecord | null>(() => {
     try {
-      const saved = sessionStorage.getItem(LAST_ORDER_STORAGE_KEY);
+      const saved = sessionStorage.getItem(LAST_ORDER_KEY);
       return saved ? (JSON.parse(saved) as OrderRecord) : null;
     } catch {
       return null;
     }
   });
 
-  useEffect(() => {
-    let active = true;
-    async function loadMenu() {
-      setMenuLoading(true);
-      setMenuError(null);
-      try {
-        const data = await fetchJson<{ items?: MenuItem[] }>('/api/menu');
-        if (!Array.isArray(data.items)) {
-          throw new Error('Unexpected menu response from server.');
-        }
-        if (active) {
-          setMenu(data.items);
-        }
-      } catch (err) {
-        if (active) {
-          setMenuError(err instanceof Error ? err.message : 'Unable to reach stall menu.');
-        }
-      } finally {
-        if (active) setMenuLoading(false);
+  async function loadMenu() {
+    setLoadingMenu(true);
+    setMenuError(null);
+    try {
+      const data = await fetchJson<{ items?: MenuItem[]; error?: string }>('/api/menu');
+      if (!Array.isArray(data.items)) {
+        throw new Error(data.error || 'Unable to load menu items.');
       }
+      setMenu(data.items);
+    } catch (err) {
+      setMenuError(err instanceof Error ? err.message : 'Unable to connect to the stall menu.');
+    } finally {
+      setLoadingMenu(false);
     }
+  }
+
+  useEffect(() => {
     void loadMenu();
+    fetchJson<PublicConfig>('/api/public-config')
+      .then((cfg) => setPublicConfig(cfg))
+      .catch(() => {
+        // Optional UPI config failure should not block menu ordering
+      });
     return () => {
-      active = false;
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     };
   }, []);
 
-  const categories = useMemo(() => {
-    const seen = new Set<string>();
-    for (const item of menu) {
-      if (item.category) seen.add(item.category);
+  // Persist cart in localStorage
+  useEffect(() => {
+    try {
+      localStorage.setItem(CART_STORAGE_KEY, JSON.stringify(cart));
+    } catch {
+      // ignore storage errors
     }
-    return ['All Items', ...Array.from(seen)];
+  }, [cart]);
+
+  // Prune cart entries if an item becomes unavailable after menu refresh
+  useEffect(() => {
+    if (menu.length === 0) return;
+    const availableIds = new Set(menu.filter((m) => m.isAvailable).map((m) => m.id));
+    setCart((prev) => {
+      let changed = false;
+      const next: Record<string, number> = {};
+      for (const [id, qty] of Object.entries(prev)) {
+        if (availableIds.has(id) && qty > 0) {
+          next[id] = qty;
+        } else {
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
   }, [menu]);
 
-  const menuMap = useMemo(() => {
-    const map = new Map<string, MenuItem>();
+  const categories = useMemo(() => {
+    const seen = new Set<string>();
+    const ordered: string[] = [];
     for (const item of menu) {
-      map.set(item.id, item);
+      if (!seen.has(item.category)) {
+        seen.add(item.category);
+        ordered.push(item.category);
+      }
     }
-    return map;
+    return ordered;
+  }, [menu]);
+
+  const popularItems = useMemo(() => {
+    if (menu.length === 0) return [];
+    const bySlug = new Map(menu.map((m) => [m.slug, m]));
+    const picks: MenuItem[] = [];
+    for (const slug of POPULAR_SLUGS) {
+      const found = bySlug.get(slug);
+      if (found) picks.push(found);
+    }
+    if (picks.length < 4) {
+      for (const item of menu) {
+        if (picks.length >= 4) break;
+        if (!picks.some((p) => p.id === item.id)) picks.push(item);
+      }
+    }
+    return picks;
   }, [menu]);
 
   const filteredMenu = useMemo(() => {
-    if (activeCategory === 'All Items') return menu;
-    return menu.filter((item) => item.category === activeCategory);
-  }, [menu, activeCategory]);
+    const q = searchQuery.trim().toLowerCase();
+    return menu.filter((item) => {
+      if (activeCategory !== 'ALL' && item.category !== activeCategory) return false;
+      if (!q) return true;
+      return (
+        item.name.toLowerCase().includes(q) ||
+        item.category.toLowerCase().includes(q) ||
+        item.description.toLowerCase().includes(q)
+      );
+    });
+  }, [menu, activeCategory, searchQuery]);
 
-  const plateEntries = useMemo<PlateEntry[]>(() => {
-    const entries: PlateEntry[] = [];
-    for (const [itemId, qty] of Object.entries(plate)) {
-      const item = menuMap.get(itemId);
-      if (item && qty > 0) {
-        entries.push({ item, quantity: qty });
-      }
-    }
-    return entries.sort((a, b) => a.item.displayOrder - b.item.displayOrder);
-  }, [plate, menuMap]);
+  const cartEntries = useMemo<CartEntry[]>(() => {
+    const byId = new Map(menu.map((m) => [m.id, m]));
+    return Object.entries(cart)
+      .filter(([, qty]) => qty > 0)
+      .map(([id, quantity]) => {
+        const item = byId.get(id);
+        if (!item) return null;
+        return { item, quantity, lineTotal: item.price * quantity };
+      })
+      .filter((entry): entry is CartEntry => entry !== null);
+  }, [cart, menu]);
 
-  const plateCount = useMemo(
-    () => plateEntries.reduce((sum, entry) => sum + entry.quantity, 0),
-    [plateEntries],
+  const cartCount = useMemo(
+    () => cartEntries.reduce((sum, entry) => sum + entry.quantity, 0),
+    [cartEntries],
   );
 
-  const plateTotal = useMemo(
-    () => plateEntries.reduce((sum, entry) => sum + entry.item.price * entry.quantity, 0),
-    [plateEntries],
+  const cartTotal = useMemo(
+    () => cartEntries.reduce((sum, entry) => sum + entry.lineTotal, 0),
+    [cartEntries],
   );
 
-  const fusionEntries = useMemo<PlateEntry[]>(() => {
-    const entries: PlateEntry[] = [];
-    for (const [itemId, qty] of Object.entries(fusionDraft)) {
-      const item = menuMap.get(itemId);
-      if (item && qty > 0 && item.isAvailable) {
-        entries.push({ item, quantity: qty });
-      }
-    }
-    return entries.sort((a, b) => a.item.displayOrder - b.item.displayOrder);
-  }, [fusionDraft, menuMap]);
+  function showToast(message: string) {
+    setToastText(message);
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToastText(null), 1900);
+  }
 
-  const fusionTotal = useMemo(
-    () => fusionEntries.reduce((sum, entry) => sum + entry.item.price * entry.quantity, 0),
-    [fusionEntries],
-  );
-
-  function addToPlate(itemId: string, delta = 1) {
+  function resetIdempotency() {
     setIdempotencyKey(createUuid());
-    setPlate((prev) => {
-      const nextQty = Math.min(50, Math.max(0, (prev[itemId] ?? 0) + delta));
-      if (nextQty === 0) {
-        const copy = { ...prev };
-        delete copy[itemId];
-        return copy;
+  }
+
+  function addItem(item: MenuItem) {
+    if (!item.isAvailable) return;
+    setCart((prev) => ({
+      ...prev,
+      [item.id]: Math.min(20, (prev[item.id] ?? 0) + 1),
+    }));
+    setCartBump((n) => n + 1);
+    setConfirmClear(false);
+    resetIdempotency();
+    showToast(`Added ${item.name}`);
+  }
+
+  function updateQuantity(itemId: string, delta: number) {
+    setCart((prev) => {
+      const nextQty = (prev[itemId] ?? 0) + delta;
+      if (nextQty <= 0) {
+        const rest = { ...prev };
+        delete rest[itemId];
+        return rest;
       }
-      return { ...prev, [itemId]: nextQty };
+      return { ...prev, [itemId]: Math.min(20, nextQty) };
     });
+    if (delta > 0) setCartBump((n) => n + 1);
+    setConfirmClear(false);
+    resetIdempotency();
   }
 
-  function removeFromPlate(itemId: string) {
-    setIdempotencyKey(createUuid());
-    setPlate((prev) => {
-      const copy = { ...prev };
-      delete copy[itemId];
-      return copy;
+  function removeItem(itemId: string) {
+    setCart((prev) => {
+      const rest = { ...prev };
+      delete rest[itemId];
+      return rest;
     });
+    resetIdempotency();
   }
 
-  function toggleFusionItem(itemId: string) {
-    setFusionDraft((prev) => {
-      if (prev[itemId]) {
-        const copy = { ...prev };
-        delete copy[itemId];
-        return copy;
-      }
-      return { ...prev, [itemId]: 1 };
-    });
+  function clearCart() {
+    setCart({});
+    setConfirmClear(false);
+    resetIdempotency();
   }
 
-  function adjustFusionQty(itemId: string, delta: number) {
-    setFusionDraft((prev) => {
-      const next = Math.min(20, Math.max(0, (prev[itemId] ?? 0) + delta));
-      if (next === 0) {
-        const copy = { ...prev };
-        delete copy[itemId];
-        return copy;
-      }
-      return { ...prev, [itemId]: next };
-    });
+  function scrollToSection(id: string) {
+    setDrawerOpen(false);
+    const el = document.getElementById(id);
+    if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
 
-  function commitFusionToPlate() {
-    if (fusionEntries.length === 0) return;
-    setIdempotencyKey(createUuid());
-    setPlate((prev) => {
-      const next = { ...prev };
-      for (const entry of fusionEntries) {
-        next[entry.item.id] = Math.min(50, (next[entry.item.id] ?? 0) + entry.quantity);
-      }
-      return next;
-    });
-    setFusionDraft({});
-    setPlateDrawerOpen(true);
-  }
-
-  function startCheckout() {
-    if (plateEntries.length === 0) return;
+  function openCheckout() {
+    if (cartEntries.length === 0) return;
+    setDrawerOpen(false);
     setFormError(null);
-    setPlateDrawerOpen(false);
-    setViewStage('checkout');
+    setViewStep('checkout');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
-  async function handlePlaceOrder(e: React.FormEvent) {
-    e.preventDefault();
+  async function handleCheckoutSubmit(event: React.FormEvent) {
+    event.preventDefault();
     if (submitting) return;
+    setFormError(null);
 
-    const cleanName = customerName.trim();
-    const cleanMobile = customerMobile.trim();
+    const trimmedName = customerName.trim();
+    const cleanedMobile = customerMobile.replace(/\D/g, '');
 
-    if (cleanName.length < 2) {
+    if (trimmedName.length < 2) {
       setFormError('Please enter your full name (at least 2 characters).');
       return;
     }
-    if (!/^[6-9]\d{9}$/.test(cleanMobile)) {
-      setFormError('Please enter a valid 10-digit Indian mobile number (starting with 6–9).');
+    if (!/^[6-9]\d{9}$/.test(cleanedMobile)) {
+      setFormError('Please enter a valid 10-digit Indian mobile number starting with 6, 7, 8, or 9.');
       return;
     }
-    if (plateEntries.length === 0) {
-      setFormError('Your plate is empty. Please add at least one item.');
+    if (cartEntries.length === 0) {
+      setFormError('Your tray is empty. Please add at least one item.');
       return;
     }
 
-    setFormError(null);
     setSubmitting(true);
-
     try {
-      // Reuse the same UUID idempotencyKey if retrying this exact checkout attempt
-      const data = await fetchJson<{ order?: OrderRecord }>('/api/orders', {
+      const payload = await fetchJson<{ order?: OrderRecord; error?: string }>('/api/orders', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          customerName: cleanName,
-          customerMobile: cleanMobile,
-          items: plateEntries.map((entry) => ({
-            itemId: entry.item.id,
-            quantity: entry.quantity,
-          })),
+          customerName: trimmedName,
+          customerMobile: cleanedMobile,
+          paymentMethod,
           idempotencyKey,
+          items: cartEntries.map(({ item, quantity }) => ({
+            itemId: item.id,
+            quantity,
+          })),
         }),
       });
-      if (!data.order) {
-        throw new Error('Could not save your order. Please try again.');
+
+      if (!payload.order) {
+        throw new Error(payload.error || 'Could not place your order. Please try again.');
       }
 
-      setConfirmedOrder(data.order);
+      setConfirmedOrder(payload.order);
       try {
-        sessionStorage.setItem(LAST_ORDER_STORAGE_KEY, JSON.stringify(data.order));
+        sessionStorage.setItem(LAST_ORDER_KEY, JSON.stringify(payload.order));
       } catch {
-        // ignore storage quota errors
+        // ignore storage errors
       }
-      setPlate({});
+      setCart({});
       setCustomerName('');
       setCustomerMobile('');
-      setIdempotencyKey(createUuid());
-      setViewStage('confirmed');
+      resetIdempotency();
+      setViewStep('confirmation');
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : 'Order failed. Please try again.');
+      setFormError(err instanceof Error ? err.message : 'Unable to submit order. Please try again.');
     } finally {
       setSubmitting(false);
     }
   }
 
-  function startNewOrder() {
+  function handleOrderMore() {
     setConfirmedOrder(null);
     try {
-      sessionStorage.removeItem(LAST_ORDER_STORAGE_KEY);
+      sessionStorage.removeItem(LAST_ORDER_KEY);
     } catch {
       // ignore
     }
-    setIdempotencyKey(createUuid());
-    setViewStage('browse');
+    setViewStep('menu');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
-  // ==================== ORDER CONFIRMATION SCREEN ====================
-  if (viewStage === 'confirmed' && confirmedOrder) {
+  if (viewStep === 'confirmation' && confirmedOrder) {
+    return <OrderConfirmationView order={confirmedOrder} onOrderMore={handleOrderMore} />;
+  }
+
+  if (viewStep === 'checkout') {
     return (
-      <div className="min-h-screen bg-[#FFFBF5] text-stone-900">
-        <header className="sticky top-0 z-30 bg-[#FFFBF5]/95 backdrop-blur-md border-b border-stone-200/80">
-          <div className="max-w-5xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-4">
-            <span className="font-display font-bold text-lg tracking-tight text-stone-900 whitespace-nowrap shrink-0">
-              Pushp Baal Mela 6.0
-            </span>
-            <button
-              type="button"
-              onClick={startNewOrder}
-              className="px-4 py-2 text-xs font-semibold rounded-lg bg-orange-600 text-white hover:bg-orange-700 transition-colors whitespace-nowrap shrink-0"
-            >
-              Order More Items
-            </button>
-          </div>
-        </header>
-
-        <main className="max-w-xl mx-auto px-4 py-8 sm:py-12 animate-slide-up-soft">
-          <div className="bg-white border border-stone-200 rounded-3xl p-6 sm:p-8 shadow-sm">
-            <div className="flex flex-col items-center text-center pb-6 border-b border-stone-200">
-              <div className="w-14 h-14 rounded-2xl bg-emerald-100 text-emerald-700 flex items-center justify-center mb-4">
-                <CheckCircle2 className="w-8 h-8" />
-              </div>
-              <p className="text-xs font-semibold tracking-wider uppercase text-emerald-700 mb-1">
-                ORDER PLACED SUCCESSFULLY
-              </p>
-              <h1 className="font-display text-4xl sm:text-5xl font-extrabold tracking-tight font-mono tabular-nums text-stone-900 mt-1">
-                {confirmedOrder.orderNumber}
-              </h1>
-              <p className="text-sm text-stone-600 mt-3">
-                Customer: <strong className="text-stone-900">{confirmedOrder.customerName}</strong>
-                <span className="mx-2 text-stone-300" aria-hidden="true">·</span>
-                <span className="font-mono tabular-nums">{confirmedOrder.customerMobile}</span>
-              </p>
-            </div>
-
-            <div className="py-6 border-b border-stone-200">
-              <h2 className="text-sm font-semibold text-stone-700 mb-3">Items Ordered</h2>
-              <ul className="space-y-2.5">
-                {confirmedOrder.items.map((item, idx) => (
-                  <li
-                    key={item.id ?? `${item.menuItemId}-${idx}`}
-                    className="flex items-center justify-between text-sm gap-4"
-                  >
-                    <span className="text-stone-800">
-                      <span className="font-semibold font-mono tabular-nums text-stone-900">
-                        {item.quantity} ×
-                      </span>{' '}
-                      {item.itemName}
-                    </span>
-                    <span className="font-mono tabular-nums font-semibold text-stone-900 shrink-0">
-                      ₹{item.lineTotal}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-
-              <div className="mt-5 pt-4 border-t border-dashed border-stone-200 flex items-center justify-between">
-                <span className="text-base font-semibold text-stone-800">Total Payable Amount</span>
-                <span className="text-2xl font-bold font-mono tabular-nums text-orange-600">
-                  ₹{confirmedOrder.totalAmount}
-                </span>
-              </div>
-            </div>
-
-            <div className="mt-6 rounded-2xl bg-amber-50 border border-amber-200 p-4 text-sm text-amber-950 leading-relaxed">
-              <p className="font-semibold mb-1">Counter Collection & Payment</p>
-              <p>
-                Please collect your order from the stall counter. Payment can be made by Cash or UPI at the counter.
-              </p>
-            </div>
-
-            <button
-              type="button"
-              onClick={startNewOrder}
-              className="mt-6 w-full h-12 rounded-xl bg-stone-900 text-white font-semibold text-sm hover:bg-stone-800 transition-colors"
-            >
-              Start Another Order
-            </button>
-          </div>
-        </main>
-      </div>
+      <CheckoutView
+        cartEntries={cartEntries}
+        cartTotal={cartTotal}
+        cartCount={cartCount}
+        publicConfig={publicConfig}
+        customerName={customerName}
+        customerMobile={customerMobile}
+        paymentMethod={paymentMethod}
+        setCustomerName={setCustomerName}
+        setCustomerMobile={setCustomerMobile}
+        setPaymentMethod={setPaymentMethod}
+        formError={formError}
+        submitting={submitting}
+        onBack={() => setViewStep('menu')}
+        onSubmit={handleCheckoutSubmit}
+      />
     );
   }
 
-  // ==================== CHECKOUT SCREEN ====================
-  if (viewStage === 'checkout') {
-    return (
-      <div className="min-h-screen bg-[#FFFBF5] text-stone-900 pb-12">
-        <header className="sticky top-0 z-30 bg-[#FFFBF5]/95 backdrop-blur-md border-b border-stone-200/80">
-          <div className="max-w-5xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-4">
-            <button
-              type="button"
-              onClick={() => setViewStage('browse')}
-              className="inline-flex items-center gap-1.5 text-sm font-medium text-stone-700 hover:text-stone-900 min-h-[44px] px-1 whitespace-nowrap"
-            >
-              <ChevronLeft className="w-4 h-4" />
-              Back to Menu
-            </button>
-            <span className="font-display font-bold text-base sm:text-lg text-stone-900 whitespace-nowrap">
-              Pushp Baal Mela 6.0
-            </span>
-          </div>
-        </header>
-
-        <main className="max-w-3xl mx-auto px-4 py-6 sm:py-10 animate-slide-up-soft">
-          <div className="mb-6">
-            <h1 className="font-display text-2xl sm:text-3xl font-bold text-stone-900">
-              Checkout & Order Review
-            </h1>
-            <p className="text-sm text-stone-600 mt-1">
-              Enter your name and 10-digit mobile number to send your order straight to the stall counter.
-            </p>
-          </div>
-
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-            <form
-              onSubmit={handlePlaceOrder}
-              className="lg:col-span-7 bg-white border border-stone-200 rounded-2xl p-5 sm:p-6 space-y-5"
-              noValidate
-            >
-              <div>
-                <label htmlFor="customer-name" className="block text-sm font-semibold text-stone-800 mb-1.5">
-                  Customer Name <span className="text-red-600">*</span>
-                </label>
-                <input
-                  id="customer-name"
-                  type="text"
-                  required
-                  maxLength={60}
-                  autoComplete="name"
-                  placeholder="Enter your full name"
-                  value={customerName}
-                  onChange={(e) => setCustomerName(e.target.value)}
-                  className="w-full h-12 px-4 rounded-xl border border-stone-300 bg-white text-stone-900 text-base focus:outline-none focus:ring-2 focus:ring-orange-500 focus:border-orange-500"
-                />
-              </div>
-
-              <div>
-                <label htmlFor="customer-mobile" className="block text-sm font-semibold text-stone-800 mb-1.5">
-                  Mobile Number (10-digit Indian) <span className="text-red-600">*</span>
-                </label>
-                <div className="flex items-center">
-                  <span className="h-12 px-3.5 inline-flex items-center rounded-l-xl border border-r-0 border-stone-300 bg-stone-50 text-sm font-mono text-stone-600">
-                    +91
-                  </span>
-                  <input
-                    id="customer-mobile"
-                    type="tel"
-                    inputMode="numeric"
-                    pattern="[6-9][0-9]{9}"
-                    required
-                    maxLength={10}
-                    autoComplete="tel-national"
-                    placeholder="9876543210"
-                    value={customerMobile}
-                    onChange={(e) => {
-                      const digits = e.target.value.replace(/\D/g, '').slice(0, 10);
-                      setCustomerMobile(digits);
-                    }}
-                    className="w-full h-12 px-4 rounded-r-xl border border-stone-300 bg-white text-stone-900 text-base font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-orange-500 focus:border-orange-500"
-                  />
-                </div>
-                <p className="text-xs text-stone-500 mt-1.5">
-                  Used only to call out your order at the stall counter.
-                </p>
-              </div>
-
-              {formError && (
-                <div
-                  role="alert"
-                  className="rounded-xl bg-red-50 border border-red-200 px-4 py-3 text-sm text-red-800"
-                >
-                  {formError}
-                </div>
-              )}
-
-              <div className="rounded-xl bg-stone-50 border border-stone-200 p-4 text-xs text-stone-700 leading-relaxed">
-                Payment is collected at the stall counter via <strong>Cash</strong> or <strong>UPI</strong> when you collect your order.
-              </div>
-
-              <button
-                type="submit"
-                disabled={submitting || plateEntries.length === 0}
-                className="w-full h-12 rounded-xl bg-orange-600 text-white font-bold text-base hover:bg-orange-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors flex items-center justify-center gap-2"
-              >
-                {submitting ? 'Placing Order...' : `PLACE ORDER · ₹${plateTotal}`}
-              </button>
-            </form>
-
-            <aside className="lg:col-span-5 bg-white border border-stone-200 rounded-2xl p-5 sm:p-6">
-              <h2 className="font-display text-lg font-bold text-stone-900 mb-4">
-                Order Summary ({plateCount} {plateCount === 1 ? 'item' : 'items'})
-              </h2>
-
-              {customerName.trim() && (
-                <div className="mb-4 pb-3 border-b border-stone-100 text-sm text-stone-700 space-y-1">
-                  <p>
-                    Name: <strong className="text-stone-900">{customerName.trim()}</strong>
-                  </p>
-                  {customerMobile && (
-                    <p>
-                      Mobile: <strong className="font-mono tabular-nums text-stone-900">{customerMobile}</strong>
-                    </p>
-                  )}
-                </div>
-              )}
-
-              <ul className="divide-y divide-stone-100">
-                {plateEntries.map(({ item, quantity }) => (
-                  <li key={item.id} className="py-3 flex items-start justify-between gap-3 text-sm">
-                    <div>
-                      <p className="font-semibold text-stone-900">{item.name}</p>
-                      <p className="text-xs text-stone-500 font-mono tabular-nums mt-0.5">
-                        ₹{item.price} × {quantity}
-                      </p>
-                    </div>
-                    <span className="font-mono tabular-nums font-semibold text-stone-900">
-                      ₹{item.price * quantity}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-
-              <div className="mt-4 pt-4 border-t border-stone-200 flex items-center justify-between">
-                <span className="text-base font-semibold text-stone-800">Total Payable</span>
-                <span className="text-2xl font-extrabold font-mono tabular-nums text-orange-600">
-                  ₹{plateTotal}
-                </span>
-              </div>
-            </aside>
-          </div>
-        </main>
-      </div>
-    );
-  }
-
-  // ==================== MAIN CUSTOMER BROWSE + MENU + FUSION BUILDER ====================
   return (
-    <div className="min-h-screen bg-[#FFFBF5] text-stone-900 pb-24 lg:pb-16">
-      <header className="sticky top-0 z-30 bg-[#FFFBF5]/95 backdrop-blur-md border-b border-stone-200/80">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-8">
+    <div className="min-h-screen bg-[#FDF8F0] text-[#2B1810]">
+      {/* 3-zone sticky top navigation */}
+      <header className="sticky top-0 z-30 bg-[#FDF8F0]/92 backdrop-blur-md border-b border-[#E9DFD1]">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
           <a
             href="#top"
-            className="font-display font-extrabold text-base sm:text-lg tracking-tight text-stone-900 whitespace-nowrap shrink-0"
+            onClick={(e) => {
+              e.preventDefault();
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+            className="flex flex-col leading-none shrink-0"
           >
-            Pushp Baal Mela 6.0
+            <span className="font-display font-extrabold text-base sm:text-lg tracking-tight text-[#2B1810] whitespace-nowrap">
+              THE FOOD CORNER
+            </span>
+            <span className="text-[11px] font-medium text-[#C85F1E] mt-0.5 hidden sm:block">
+              Good Food. Happy Moments.
+            </span>
           </a>
 
-          <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-stone-600">
-            <a href="#menu" className="hover:text-stone-900 transition-colors whitespace-nowrap shrink-0">
+          <nav aria-label="Primary navigation" className="hidden md:flex items-center gap-6 text-sm font-semibold text-[#6B5347]">
+            <button type="button" onClick={() => scrollToSection('popular')} className="hover:text-[#2B1810] transition-colors whitespace-nowrap">
+              Popular
+            </button>
+            <button type="button" onClick={() => scrollToSection('menu')} className="hover:text-[#2B1810] transition-colors whitespace-nowrap">
               Menu
-            </a>
-            <a href="#fusion" className="hover:text-stone-900 transition-colors whitespace-nowrap shrink-0">
-              Create Combo
-            </a>
-            <button
-              type="button"
-              onClick={onOpenAdmin}
-              className="hover:text-stone-900 transition-colors whitespace-nowrap shrink-0"
-            >
-              Stall Admin
+            </button>
+            <button type="button" onClick={() => scrollToSection('fusion')} className="hover:text-[#2B1810] transition-colors whitespace-nowrap">
+              Combo
+            </button>
+            <button type="button" onClick={onOpenAdmin} className="hover:text-[#C85F1E] transition-colors whitespace-nowrap">
+              Admin
             </button>
           </nav>
 
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={() => setPlateDrawerOpen(true)}
-              className="inline-flex items-center gap-2 px-4 py-2 min-h-[40px] rounded-xl bg-stone-900 text-white text-xs sm:text-sm font-semibold hover:bg-stone-800 transition-colors whitespace-nowrap shrink-0"
+              onClick={onOpenAdmin}
+              className="md:hidden min-h-[40px] px-2.5 text-xs font-semibold text-[#6B5347] hover:text-[#2B1810] whitespace-nowrap"
             >
-              <ShoppingBag className="w-4 h-4" />
-              <span>My Plate</span>
-              <span className="font-mono tabular-nums text-orange-300">
-                {plateCount > 0 ? `(${plateCount}) · ₹${plateTotal}` : '(0)'}
-              </span>
+              Admin
             </button>
+            <motion.button
+              key={cartBump}
+              type="button"
+              initial={cartBump > 0 ? { scale: 0.94 } : false}
+              animate={{ scale: 1 }}
+              transition={{ type: 'spring', stiffness: 420, damping: 20 }}
+              onClick={() => setDrawerOpen(true)}
+              aria-label={`Open tray with ${cartCount} items`}
+              className="min-h-[44px] px-3.5 sm:px-4 rounded-xl bg-[#2B1810] hover:bg-[#3F2418] text-[#FDF8F0] text-sm font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap"
+            >
+              <ShoppingBag className="w-4 h-4 text-[#E6A23C]" />
+              <span className="font-mono tabular-nums">{cartCount}</span>
+              {cartTotal > 0 && (
+                <span className="hidden sm:inline font-mono tabular-nums text-[#E6A23C]">
+                  · ₹{cartTotal}
+                </span>
+              )}
+            </motion.button>
           </div>
         </div>
       </header>
 
-      <section id="top" className="border-b border-stone-200/80 bg-gradient-to-b from-[#FFF4E4] to-[#FFFBF5]">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 py-8 sm:py-12">
-          <div className="max-w-3xl">
-            <p className="text-xs sm:text-sm font-semibold text-orange-700 tracking-wide mb-2">
-              Pushp Baal Mela 6.0 · Live Stall Menu & Counter Pickup
-            </p>
-            <h1 className="font-display text-3xl sm:text-5xl font-extrabold tracking-tight text-stone-900 leading-[1.1] [text-wrap:balance]">
-              Freshly Made Carnival Bites, Brownies & Chilled Coolers
-            </h1>
-            <p className="text-sm sm:text-base text-stone-600 mt-3 max-w-2xl leading-relaxed">
-              Pick individual favourites or build your own custom food & drink fusion. No login needed — place your order and pay by Cash or UPI when collecting at the counter.
-            </p>
-            <div className="mt-6 flex flex-wrap items-center gap-3">
-              <a
-                href="#menu"
-                className="inline-flex items-center justify-center px-5 py-3 min-h-[44px] rounded-xl bg-orange-600 text-white font-semibold text-sm hover:bg-orange-700 transition-colors whitespace-nowrap"
+      <main id="top" className="pb-24 lg:pb-12">
+        {/* Editorial split Hero */}
+        <section className="max-w-7xl mx-auto px-4 sm:px-6 pt-6 sm:pt-10 pb-10 sm:pb-14">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-10 items-stretch">
+            <motion.div
+              initial={{ opacity: 0, y: 18 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.42, ease: [0.16, 1, 0.3, 1] }}
+              className="lg:col-span-6 flex flex-col justify-center"
+            >
+              <p className="text-xs sm:text-sm font-bold uppercase tracking-[0.14em] text-[#C85F1E]">
+                Pushp Baal Mela 6.0
+              </p>
+
+              <h1
+                className="font-display text-4xl sm:text-5xl lg:text-[3.5rem] font-extrabold tracking-tight leading-[1.06] text-[#2B1810] mt-3"
+                style={{ textWrap: 'balance' }}
               >
-                Browse Full Menu
-              </a>
-              <a
-                href="#fusion"
-                className="inline-flex items-center justify-center gap-1.5 px-5 py-3 min-h-[44px] rounded-xl bg-white border border-stone-300 text-stone-900 font-semibold text-sm hover:bg-stone-50 transition-colors whitespace-nowrap"
-              >
-                <Sparkles className="w-4 h-4 text-orange-600" />
-                Make Your Own Fusion
-              </a>
-              {confirmedOrder && (
+                THE FOOD CORNER
+              </h1>
+
+              <p className="font-display text-xl sm:text-2xl font-medium text-[#C85F1E] mt-2">
+                Good Food. Happy Moments.
+              </p>
+
+              <p className="text-base text-[#6B5347] leading-relaxed mt-4 max-w-lg">
+                Fresh brownies with ice cream, frothy coffees, rich hot & cold cocoa, fizzy mojitos, and crunchy quick bites — crafted fresh for kids, parents, and friends at the carnival.
+              </p>
+
+              <div className="mt-5 flex flex-wrap gap-x-5 gap-y-2 text-sm text-[#6B5347]">
+                <span className="inline-flex items-center gap-1.5 font-medium text-[#2B1810]">
+                  <Calendar className="w-4 h-4 text-[#C85F1E]" />
+                  9–10 January 2027
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <MapPin className="w-4 h-4 text-[#C85F1E]" />
+                  Shri Devendra Dham, Udaipur, Rajasthan
+                </span>
+              </div>
+
+              <div className="mt-7 flex flex-wrap items-center gap-3">
+                <motion.button
+                  type="button"
+                  whileTap={{ scale: 0.97 }}
+                  onClick={() => scrollToSection('menu')}
+                  className="min-h-[50px] px-7 rounded-xl bg-[#C85F1E] hover:bg-[#A84D15] text-white font-display font-bold text-base shadow-[0_8px_20px_rgba(200,95,30,0.28)] transition-colors inline-flex items-center gap-2"
+                >
+                  <span>Explore Menu</span>
+                  <ArrowRight className="w-4 h-4" />
+                </motion.button>
+
                 <button
                   type="button"
-                  onClick={() => setViewStage('confirmed')}
-                  className="inline-flex items-center justify-center px-4 py-3 min-h-[44px] rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 font-semibold text-sm hover:bg-emerald-100 transition-colors whitespace-nowrap"
+                  onClick={() => (cartCount > 0 ? openCheckout() : scrollToSection('popular'))}
+                  className="min-h-[50px] px-6 rounded-xl bg-white hover:bg-[#F6EDE0] border border-[#D8CBB8] text-[#2B1810] font-display font-bold text-base transition-colors"
                 >
-                  View Receipt ({confirmedOrder.orderNumber})
+                  Order Now
                 </button>
-              )}
+              </div>
+            </motion.div>
+
+            <motion.div
+              initial={{ opacity: 0, scale: 0.97 }}
+              animate={{ opacity: 1, scale: 1 }}
+              transition={{ duration: 0.48, delay: 0.08, ease: [0.16, 1, 0.3, 1] }}
+              className="lg:col-span-6 relative rounded-3xl overflow-hidden border border-[#E9DFD1] shadow-[0_18px_46px_rgba(43,24,16,0.12)] min-h-[260px] sm:min-h-[340px] lg:min-h-[400px]"
+            >
+              <img
+                src={HERO_FOOD_CORNER_IMAGE}
+                alt="THE FOOD CORNER spread featuring brownies, iced coffee, mojitos, and crunchy nachos"
+                referrerPolicy="no-referrer"
+                className="w-full h-full object-cover"
+              />
+              <div className="absolute inset-0 bg-gradient-to-t from-[#2B1810]/55 via-transparent to-transparent" />
+              <div className="absolute bottom-4 left-4 right-4 flex items-end justify-between gap-4 text-[#FDF8F0]">
+                <div>
+                  <p className="text-xs font-semibold uppercase tracking-[0.12em] text-[#F7CE85]">
+                    Freshly Made at the Stall
+                  </p>
+                  <p className="font-display text-lg sm:text-xl font-bold mt-0.5">
+                    {menu.length > 0 ? `${menu.length} carnival favourites` : 'Desserts, Drinks & Quick Bites'}
+                  </p>
+                </div>
+                {confirmedOrder && (
+                  <button
+                    type="button"
+                    onClick={() => setViewStep('confirmation')}
+                    className="text-xs font-mono tabular-nums font-bold underline underline-offset-4 text-[#F7CE85] hover:text-white shrink-0"
+                  >
+                    Last: {confirmedOrder.orderNumber}
+                  </button>
+                )}
+              </div>
+            </motion.div>
+          </div>
+        </section>
+
+        <CarnivalBuntingDivider className="opacity-75" />
+
+        {/* Popular items row */}
+        {!loadingMenu && !menuError && popularItems.length > 0 && (
+          <section id="popular" className="max-w-7xl mx-auto px-4 sm:px-6 pt-12 sm:pt-14 scroll-mt-20">
+            <div className="flex items-end justify-between gap-4 mb-6">
+              <div>
+                <p className="text-xs font-bold uppercase tracking-[0.14em] text-[#C85F1E] inline-flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>Crowd Favourites</span>
+                </p>
+                <h2 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-[#2B1810] mt-1">
+                  Popular Picks
+                </h2>
+              </div>
               <button
                 type="button"
-                onClick={onOpenAdmin}
-                className="md:hidden inline-flex items-center justify-center px-4 py-3 min-h-[44px] rounded-xl text-stone-600 hover:text-stone-900 text-sm font-medium whitespace-nowrap"
+                onClick={() => scrollToSection('menu')}
+                className="text-sm font-semibold text-[#C85F1E] hover:text-[#A84D15] whitespace-nowrap"
               >
-                Stall Admin
+                View full menu →
               </button>
             </div>
-          </div>
-        </div>
-      </section>
 
-      <div className="max-w-6xl mx-auto px-4 sm:px-6 py-8 grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-        <div className="lg:col-span-8 space-y-12">
-          <section id="menu" aria-labelledby="menu-heading">
-            <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-6">
-              <div>
-                <h2 id="menu-heading" className="font-display text-2xl sm:text-3xl font-bold text-stone-900">
-                  Stall Menu
-                </h2>
-                <p className="text-sm text-stone-600 mt-1">
-                  {menu.length} fresh carnival items · Instant total calculation
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+              {popularItems.map((item, idx) => (
+                <MenuCard
+                  key={item.id}
+                  item={item}
+                  qty={cart[item.id] ?? 0}
+                  onAdd={addItem}
+                  onUpdateQty={updateQuantity}
+                  index={idx}
+                />
+              ))}
+            </div>
+          </section>
+        )}
+
+        {/* Full Menu + Sticky Desktop Cart Sidebar */}
+        <section id="menu" className="max-w-7xl mx-auto px-4 sm:px-6 pt-14 sm:pt-16 scroll-mt-20">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+            <div className="lg:col-span-8 xl:col-span-9">
+              <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-6">
+                <div>
+                  <p className="text-xs font-bold uppercase tracking-[0.14em] text-[#C85F1E]">
+                    Fresh • Delicious • Made With Care
+                  </p>
+                  <h2 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-[#2B1810] mt-1">
+                    Full Menu
+                  </h2>
+                </div>
+                <p className="font-mono tabular-nums text-xs sm:text-sm text-[#6B5347]">
+                  {loadingMenu
+                    ? 'Loading menu...'
+                    : `${filteredMenu.length} of ${menu.length} items`}
                 </p>
               </div>
-            </div>
 
-            <div className="flex items-center gap-2 overflow-x-auto pb-2 mb-6" role="tablist" aria-label="Menu categories">
-              {categories.map((category) => {
-                const active = activeCategory === category;
-                return (
+              {/* Search & Category Tabs */}
+              <div className="flex flex-col sm:flex-row gap-3 mb-6">
+                <div className="relative sm:w-72 shrink-0">
+                  <Search className="w-4 h-4 text-[#8C7567] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="search"
+                    aria-label="Search menu items"
+                    placeholder="Search coffee, mojito, brownie..."
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    className="w-full h-11 pl-10 pr-4 rounded-xl bg-white border border-[#E9DFD1] text-sm text-[#2B1810] placeholder:text-[#9A8476] focus:outline-none focus:ring-2 focus:ring-[#C85F1E] focus:border-[#C85F1E]"
+                  />
+                </div>
+
+                <div
+                  className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1"
+                  role="tablist"
+                  aria-label="Menu categories"
+                >
                   <button
-                    key={category}
                     type="button"
                     role="tab"
-                    aria-selected={active}
-                    onClick={() => setActiveCategory(category)}
-                    className={`px-4 py-2 min-h-[40px] rounded-xl text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                      active
-                        ? 'bg-stone-900 text-white'
-                        : 'bg-white border border-stone-200 text-stone-700 hover:bg-stone-50'
+                    aria-selected={activeCategory === 'ALL'}
+                    onClick={() => setActiveCategory('ALL')}
+                    className={`min-h-[44px] px-4 rounded-xl text-sm font-semibold whitespace-nowrap transition-colors border ${
+                      activeCategory === 'ALL'
+                        ? 'bg-[#2B1810] text-[#FDF8F0] border-[#2B1810]'
+                        : 'bg-white text-[#6B5347] border-[#E9DFD1] hover:border-[#D4C2AE] hover:text-[#2B1810]'
                     }`}
                   >
-                    {category}
+                    All Items
                   </button>
-                );
-              })}
-            </div>
-
-            {menuLoading ? (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
-                {Array.from({ length: 6 }).map((_, idx) => (
-                  <div key={idx} className="bg-white border border-stone-200 rounded-2xl overflow-hidden animate-pulse">
-                    <div className="aspect-[4/3] bg-stone-200" />
-                    <div className="p-4 space-y-3">
-                      <div className="h-5 bg-stone-200 rounded w-2/3" />
-                      <div className="h-4 bg-stone-100 rounded w-full" />
-                      <div className="h-10 bg-stone-200 rounded-xl w-full" />
-                    </div>
-                  </div>
-                ))}
-              </div>
-            ) : menuError ? (
-              <div className="bg-red-50 border border-red-200 rounded-2xl p-6 text-sm text-red-800">
-                {menuError}
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
-                {filteredMenu.map((item) => {
-                  const qty = plate[item.id] ?? 0;
-                  return (
-                    <article
-                      key={item.id}
-                      className={`group bg-white border border-stone-200 rounded-2xl overflow-hidden flex flex-col justify-between transition-transform duration-200 ${
-                        item.isAvailable ? 'hover:-translate-y-0.5' : 'opacity-65'
+                  {categories.map((category) => (
+                    <button
+                      key={category}
+                      type="button"
+                      role="tab"
+                      aria-selected={activeCategory === category}
+                      onClick={() => setActiveCategory(category)}
+                      className={`min-h-[44px] px-4 rounded-xl text-sm font-semibold whitespace-nowrap transition-colors border ${
+                        activeCategory === category
+                          ? 'bg-[#2B1810] text-[#FDF8F0] border-[#2B1810]'
+                          : 'bg-white text-[#6B5347] border-[#E9DFD1] hover:border-[#D4C2AE] hover:text-[#2B1810]'
                       }`}
                     >
-                      <div>
-                        <MenuArtwork item={item} className="aspect-[4/3] w-full" />
-                        <div className="p-4 pb-3">
-                          <div className="flex items-start justify-between gap-3">
-                            <div>
-                              <p className="text-xs text-stone-500 font-medium">{item.category}</p>
-                              <h3 className="font-display text-lg font-bold text-stone-900 leading-snug mt-0.5">
-                                {item.name}
-                              </h3>
-                            </div>
-                            <span className="font-mono tabular-nums text-xl font-extrabold text-orange-600 shrink-0">
-                              ₹{item.price}
-                            </span>
-                          </div>
-                          <p className="text-xs sm:text-sm text-stone-600 mt-2 leading-relaxed">
-                            {item.description}
-                          </p>
-                        </div>
-                      </div>
+                      {category}
+                    </button>
+                  ))}
+                </div>
+              </div>
 
-                      <div className="px-4 pb-4 pt-2">
-                        {!item.isAvailable ? (
-                          <div className="w-full h-11 rounded-xl bg-stone-100 text-stone-500 text-sm font-semibold flex items-center justify-center">
-                            Currently Sold Out
-                          </div>
-                        ) : qty === 0 ? (
-                          <button
-                            type="button"
-                            onClick={() => addToPlate(item.id, 1)}
-                            className="w-full h-11 rounded-xl bg-orange-600 text-white text-sm font-bold hover:bg-orange-700 active:scale-[0.99] transition-all flex items-center justify-center gap-2"
-                          >
-                            <Plus className="w-4 h-4" />
-                            ADD TO PLATE
-                          </button>
-                        ) : (
-                          <div className="flex items-center justify-between gap-2 h-11 rounded-xl bg-stone-900 text-white px-2">
-                            <button
-                              type="button"
-                              aria-label={`Decrease quantity of ${item.name}`}
-                              onClick={() => addToPlate(item.id, -1)}
-                              className="w-9 h-9 rounded-lg hover:bg-stone-700 flex items-center justify-center transition-colors"
-                            >
-                              <Minus className="w-4 h-4" />
-                            </button>
-                            <span className="text-sm font-semibold font-mono tabular-nums">
-                              {qty} on plate · ₹{qty * item.price}
-                            </span>
-                            <button
-                              type="button"
-                              aria-label={`Increase quantity of ${item.name}`}
-                              onClick={() => addToPlate(item.id, 1)}
-                              className="w-9 h-9 rounded-lg hover:bg-stone-700 flex items-center justify-center transition-colors"
-                            >
-                              <Plus className="w-4 h-4" />
-                            </button>
-                          </div>
-                        )}
+              {/* Menu Grid / Loading / Error */}
+              {loadingMenu ? (
+                <MenuSkeletonGrid />
+              ) : menuError ? (
+                <div className="bg-white border border-red-200 rounded-2xl p-8 text-center">
+                  <p className="font-display text-lg font-bold text-[#2B1810]">
+                    Could not load the menu
+                  </p>
+                  <p className="text-sm text-[#6B5347] mt-1.5 max-w-md mx-auto">
+                    {menuError}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => void loadMenu()}
+                    className="mt-5 min-h-[44px] px-6 rounded-xl bg-[#C85F1E] hover:bg-[#A84D15] text-white text-sm font-bold transition-colors"
+                  >
+                    Retry
+                  </button>
+                </div>
+              ) : filteredMenu.length === 0 ? (
+                <div className="bg-white border border-[#E9DFD1] rounded-2xl p-10 text-center">
+                  <p className="font-display text-lg font-bold text-[#2B1810]">
+                    No items match your search
+                  </p>
+                  <p className="text-sm text-[#6B5347] mt-1">
+                    Try another keyword or switch back to all categories.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchQuery('');
+                      setActiveCategory('ALL');
+                    }}
+                    className="mt-4 min-h-[44px] px-5 rounded-xl bg-[#FDF8F0] border border-[#E9DFD1] text-sm font-semibold text-[#2B1810] hover:bg-[#F6EDE0]"
+                  >
+                    Show All Items
+                  </button>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-5">
+                  {filteredMenu.map((item, idx) => (
+                    <MenuCard
+                      key={item.id}
+                      item={item}
+                      qty={cart[item.id] ?? 0}
+                      onAdd={addItem}
+                      onUpdateQty={updateQuantity}
+                      index={idx}
+                    />
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Sticky Desktop Tray Sidebar */}
+            <aside
+              aria-label="Your order tray"
+              className="hidden lg:flex lg:col-span-4 xl:col-span-3 flex-col sticky top-24 bg-white border border-[#E9DFD1] rounded-2xl p-5 shadow-[0_8px_28px_rgba(43,24,16,0.05)] max-h-[calc(100vh-7.5rem)]"
+            >
+              <div className="flex items-center gap-2 mb-3">
+                <ShoppingBag className="w-5 h-5 text-[#C85F1E]" />
+                <h2 className="font-display text-lg font-bold text-[#2B1810]">Your Tray</h2>
+              </div>
+              <CartPanelContent
+                cartEntries={cartEntries}
+                cartCount={cartCount}
+                cartTotal={cartTotal}
+                confirmClear={confirmClear}
+                setConfirmClear={setConfirmClear}
+                onUpdateQuantity={updateQuantity}
+                onRemoveItem={removeItem}
+                onClearCart={clearCart}
+                onCheckout={openCheckout}
+                onBrowseMenu={() => scrollToSection('menu')}
+              />
+            </aside>
+          </div>
+        </section>
+
+        {/* Make Your Own Fusion pairing section */}
+        <section id="fusion" className="max-w-7xl mx-auto px-4 sm:px-6 pt-16 sm:pt-20 scroll-mt-20">
+          <div className="bg-[#2B1810] text-[#FDF8F0] rounded-3xl overflow-hidden border border-[#3E2419]">
+            <CarnivalBuntingDivider className="opacity-90" />
+            <div className="p-6 sm:p-10 lg:p-12 grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
+              <div className="lg:col-span-7">
+                <p className="text-xs font-bold uppercase tracking-[0.14em] text-[#E6A23C]">
+                  Build Your Carnival Combo
+                </p>
+                <h2 className="font-display text-2xl sm:text-4xl font-bold tracking-tight mt-2">
+                  Make Your Own Fusion
+                </h2>
+                <p className="text-sm sm:text-base text-[#E2D4C4] leading-relaxed mt-3 max-w-xl">
+                  Mix and match your favourite drink with a warm brownie or crunchy quick bite at our exact menu prices — zero extra charges, zero hidden fees.
+                </p>
+              </div>
+              <div className="lg:col-span-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-3">
+                {[
+                  {
+                    title: 'Sweet & Chilled',
+                    pair: 'Brownie with Vanilla Ice Cream + Cold Coffee',
+                    slugs: ['brownie-ice-cream', 'cold-coffee'],
+                  },
+                  {
+                    title: 'Crunch & Fizz',
+                    pair: 'Khakra Pizza + Mint Mojito (Soda)',
+                    slugs: ['khakra-pizza', 'mint-mojito-soda'],
+                  },
+                ].map((combo) => {
+                  const matched = combo.slugs
+                    .map((s) => menu.find((m) => m.slug === s && m.isAvailable))
+                    .filter((m): m is MenuItem => Boolean(m));
+                  const comboTotal = matched.reduce((s, m) => s + m.price, 0);
+                  return (
+                    <div
+                      key={combo.title}
+                      className="rounded-2xl bg-[#3A2218] border border-[#513224] p-4 flex items-center justify-between gap-4"
+                    >
+                      <div className="min-w-0">
+                        <p className="font-display font-bold text-sm text-[#F7CE85]">
+                          {combo.title}
+                        </p>
+                        <p className="text-xs text-[#E2D4C4] mt-0.5 leading-snug">
+                          {combo.pair}
+                        </p>
                       </div>
-                    </article>
+                      <button
+                        type="button"
+                        disabled={matched.length === 0}
+                        onClick={() => {
+                          matched.forEach((m) => addItem(m));
+                          showToast(`Added ${combo.title} combo`);
+                        }}
+                        className="min-h-[44px] px-4 rounded-xl bg-[#C85F1E] hover:bg-[#A84D15] text-white font-mono tabular-nums text-xs font-bold whitespace-nowrap shrink-0 transition-colors disabled:opacity-50"
+                      >
+                        {comboTotal > 0 ? `+ ₹${comboTotal}` : 'Add'}
+                      </button>
+                    </div>
                   );
                 })}
               </div>
-            )}
-          </section>
+            </div>
+          </div>
+        </section>
+      </main>
 
-          <section
-            id="fusion"
-            aria-labelledby="fusion-heading"
-            className="bg-[#F6EFE6] border border-[#E5D9C8] rounded-3xl p-5 sm:p-7"
+      {/* Clean Footer */}
+      <footer className="border-t border-[#E9DFD1] bg-[#F7EFE3] pb-24 lg:pb-10">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-10 flex flex-col sm:flex-row items-center sm:items-end justify-between gap-6 text-center sm:text-left">
+          <div>
+            <p className="font-display text-xl font-extrabold tracking-tight text-[#2B1810]">
+              THE FOOD CORNER
+            </p>
+            <p className="text-sm font-medium text-[#C85F1E] mt-0.5">
+              Good Food. Happy Moments.
+            </p>
+            <p className="text-xs text-[#6B5347] mt-2">
+              Pushp Baal Mela 6.0 · 9–10 January 2027 · Shri Devendra Dham, Udaipur, Rajasthan
+            </p>
+          </div>
+          <div className="sm:text-right">
+            <p className="font-display text-lg font-bold text-[#2B1810]">Thank You!</p>
+            <p className="text-xs text-[#6B5347] mt-0.5">
+              Enjoy the flavours at Pushp Baal Mela 6.0
+            </p>
+          </div>
+        </div>
+      </footer>
+
+      {/* Compact Mobile Sticky Bottom Cart Bar */}
+      <AnimatePresence>
+        {cartCount > 0 && !drawerOpen && (
+          <motion.div
+            initial={{ y: 72, opacity: 0 }}
+            animate={{ y: 0, opacity: 1 }}
+            exit={{ y: 72, opacity: 0 }}
+            transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+            className="lg:hidden fixed bottom-0 left-0 right-0 z-40 px-3 pb-3 pt-2 pointer-events-none"
           >
-            <div className="mb-5">
-              <p className="text-xs font-semibold text-orange-700 tracking-wide uppercase mb-1">
-                Custom Combinations · Any Mix You Like
-              </p>
-              <h2 id="fusion-heading" className="font-display text-2xl sm:text-3xl font-bold text-stone-900">
-                MAKE YOUR OWN FUSION
-              </h2>
-              <p className="text-sm text-stone-700 mt-1.5 leading-relaxed">
-                Pair any snack, dessert, coffee, cocoa, or mojito together — like Brownie + Cold Coffee or Khakra Pizza + Mint Mojito. Every item adds to My Plate separately at exact menu prices.
-              </p>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              {menu.map((item) => {
-                const selectedQty = fusionDraft[item.id] ?? 0;
-                const isSelected = selectedQty > 0;
-                return (
-                  <div
-                    key={item.id}
-                    className={`rounded-xl border px-3.5 py-3 flex items-center justify-between gap-3 transition-colors ${
-                      !item.isAvailable
-                        ? 'bg-stone-100 border-stone-200 opacity-60'
-                        : isSelected
-                          ? 'bg-white border-orange-500 ring-1 ring-orange-500'
-                          : 'bg-white/90 border-stone-200 hover:border-stone-300'
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      disabled={!item.isAvailable}
-                      onClick={() => toggleFusionItem(item.id)}
-                      className="flex-1 text-left min-h-[40px] flex flex-col justify-center"
-                    >
-                      <span className="text-sm font-semibold text-stone-900 leading-tight">
-                        {item.name}
-                      </span>
-                      <span className="text-xs font-mono tabular-nums text-stone-600 mt-0.5">
-                        ₹{item.price} · {item.category}
-                      </span>
-                    </button>
-
-                    {item.isAvailable && (
-                      <div className="shrink-0">
-                        {isSelected ? (
-                          <div className="flex items-center gap-1 bg-stone-900 text-white rounded-lg px-1 py-1">
-                            <button
-                              type="button"
-                              aria-label={`Decrease ${item.name} in fusion`}
-                              onClick={() => adjustFusionQty(item.id, -1)}
-                              className="w-7 h-7 rounded flex items-center justify-center hover:bg-stone-700"
-                            >
-                              <Minus className="w-3.5 h-3.5" />
-                            </button>
-                            <span className="w-6 text-center text-xs font-mono tabular-nums font-bold">
-                              {selectedQty}
-                            </span>
-                            <button
-                              type="button"
-                              aria-label={`Increase ${item.name} in fusion`}
-                              onClick={() => adjustFusionQty(item.id, 1)}
-                              className="w-7 h-7 rounded flex items-center justify-center hover:bg-stone-700"
-                            >
-                              <Plus className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => toggleFusionItem(item.id)}
-                            className="px-3 py-1.5 min-h-[36px] rounded-lg border border-stone-300 text-xs font-semibold text-stone-800 hover:bg-stone-100 whitespace-nowrap"
-                          >
-                            Select
-                          </button>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-
-            <div className="mt-5 pt-4 border-t border-[#E5D9C8] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div>
-                <p className="text-xs font-semibold text-stone-600">
-                  {fusionEntries.length === 0
-                    ? 'Select 2 or more items above to build your custom fusion'
-                    : `Selected Fusion: ${fusionEntries.map((e) => `${e.item.name} × ${e.quantity}`).join(' + ')}`}
-                </p>
-                <p className="text-lg font-bold font-mono tabular-nums text-stone-900 mt-0.5">
-                  Combo Total: ₹{fusionTotal}
-                </p>
+            <button
+              type="button"
+              onClick={() => setDrawerOpen(true)}
+              className="pointer-events-auto w-full min-h-[54px] px-4 rounded-2xl bg-[#2B1810] text-[#FDF8F0] shadow-[0_10px_28px_rgba(43,24,16,0.34)] flex items-center justify-between gap-3"
+            >
+              <div className="flex items-center gap-2.5 text-sm">
+                <ShoppingBag className="w-4 h-4 text-[#E6A23C]" />
+                <span className="font-mono tabular-nums font-bold">
+                  {cartCount} {cartCount === 1 ? 'item' : 'items'}
+                </span>
+                <span className="text-[#B8A291]">·</span>
+                <span className="font-mono tabular-nums font-bold text-[#E6A23C]">
+                  ₹{cartTotal}
+                </span>
               </div>
-              <button
-                type="button"
-                disabled={fusionEntries.length === 0}
-                onClick={commitFusionToPlate}
-                className="px-5 py-3 min-h-[44px] rounded-xl bg-orange-600 text-white font-bold text-sm hover:bg-orange-700 disabled:opacity-45 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0"
-              >
-                ADD COMBINATION TO PLATE
-              </button>
-            </div>
-          </section>
-        </div>
-
-        <aside className="hidden lg:block lg:col-span-4 sticky top-20 bg-white border border-stone-200 rounded-2xl p-5">
-          <div className="flex items-center justify-between pb-4 border-b border-stone-200">
-            <h2 className="font-display text-xl font-bold text-stone-900">My Plate</h2>
-            <span className="text-xs font-mono tabular-nums font-semibold text-stone-600">
-              {plateCount} {plateCount === 1 ? 'item' : 'items'}
-            </span>
-          </div>
-
-          {plateEntries.length === 0 ? (
-            <div className="py-10 text-center">
-              <ShoppingBag className="w-8 h-8 text-stone-300 mx-auto mb-2" />
-              <p className="text-sm font-medium text-stone-600">Your plate is empty</p>
-              <p className="text-xs text-stone-500 mt-1">
-                Tap ADD TO PLATE on any dish or drink to begin your order.
-              </p>
-            </div>
-          ) : (
-            <>
-              <ul className="divide-y divide-stone-100 max-h-[52vh] overflow-y-auto pr-1">
-                {plateEntries.map(({ item, quantity }) => (
-                  <li key={item.id} className="py-3.5 flex items-start justify-between gap-3">
-                    <div className="min-w-0 flex-1">
-                      <p className="text-sm font-semibold text-stone-900 leading-snug">{item.name}</p>
-                      <p className="text-xs text-stone-500 font-mono tabular-nums mt-0.5">
-                        ₹{item.price} each · Subtotal ₹{item.price * quantity}
-                      </p>
-                      <div className="mt-2 flex items-center gap-2">
-                        <div className="inline-flex items-center border border-stone-300 rounded-lg">
-                          <button
-                            type="button"
-                            aria-label={`Decrease ${item.name}`}
-                            onClick={() => addToPlate(item.id, -1)}
-                            className="w-8 h-8 flex items-center justify-center text-stone-700 hover:bg-stone-100 rounded-l-lg"
-                          >
-                            <Minus className="w-3.5 h-3.5" />
-                          </button>
-                          <span className="w-8 text-center text-xs font-mono tabular-nums font-bold">
-                            {quantity}
-                          </span>
-                          <button
-                            type="button"
-                            aria-label={`Increase ${item.name}`}
-                            onClick={() => addToPlate(item.id, 1)}
-                            className="w-8 h-8 flex items-center justify-center text-stone-700 hover:bg-stone-100 rounded-r-lg"
-                          >
-                            <Plus className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                        <button
-                          type="button"
-                          aria-label={`Remove ${item.name}`}
-                          onClick={() => removeFromPlate(item.id)}
-                          className="w-8 h-8 flex items-center justify-center text-stone-400 hover:text-red-600 rounded-lg"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </div>
-                    </div>
-                    <span className="font-mono tabular-nums font-bold text-sm text-stone-900 shrink-0">
-                      ₹{item.price * quantity}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-
-              <div className="mt-4 pt-4 border-t border-stone-200 space-y-4">
-                <div className="flex items-center justify-between">
-                  <span className="text-sm font-semibold text-stone-700">Grand Total</span>
-                  <span className="text-2xl font-extrabold font-mono tabular-nums text-orange-600">
-                    ₹{plateTotal}
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={startCheckout}
-                  className="w-full h-12 rounded-xl bg-orange-600 text-white font-bold text-sm hover:bg-orange-700 transition-colors flex items-center justify-center gap-2"
-                >
-                  CHECKOUT
-                  <ArrowRight className="w-4 h-4" />
-                </button>
-              </div>
-            </>
-          )}
-        </aside>
-      </div>
-
-      {plateCount > 0 && (
-        <div className="lg:hidden fixed bottom-0 left-0 right-0 z-30 bg-white/95 backdrop-blur-md border-t border-stone-200 px-4 py-2.5">
-          <div className="max-w-xl mx-auto flex items-center justify-between gap-3">
-            <div>
-              <p className="text-xs text-stone-600 font-medium">
-                My Plate · <span className="font-mono tabular-nums">{plateCount}</span> {plateCount === 1 ? 'item' : 'items'}
-              </p>
-              <p className="text-lg font-extrabold font-mono tabular-nums text-stone-900 leading-tight">
-                ₹{plateTotal}
-              </p>
-            </div>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setPlateDrawerOpen(true)}
-                className="px-3.5 h-11 rounded-xl border border-stone-300 text-xs font-semibold text-stone-800 bg-white whitespace-nowrap"
-              >
-                Edit Plate
-              </button>
-              <button
-                type="button"
-                onClick={startCheckout}
-                className="px-4 h-11 rounded-xl bg-orange-600 text-white text-sm font-bold hover:bg-orange-700 inline-flex items-center gap-1.5 whitespace-nowrap"
-              >
-                CHECKOUT
+              <span className="font-display font-bold text-sm inline-flex items-center gap-1">
+                <span>View Tray</span>
                 <ArrowRight className="w-4 h-4" />
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+              </span>
+            </button>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
-      {plateDrawerOpen && (
-        <div className="fixed inset-0 z-50 flex justify-end bg-black/50 backdrop-blur-xs">
-          <div className="w-full max-w-md bg-white h-full flex flex-col shadow-xl">
-            <div className="px-5 py-4 border-b border-stone-200 flex items-center justify-between">
-              <div>
-                <h2 className="font-display text-xl font-bold text-stone-900">My Plate</h2>
-                <p className="text-xs text-stone-500 font-mono tabular-nums">
-                  {plateCount} {plateCount === 1 ? 'item' : 'items'} selected
-                </p>
-              </div>
-              <button
-                type="button"
-                aria-label="Close My Plate"
-                onClick={() => setPlateDrawerOpen(false)}
-                className="w-10 h-10 rounded-xl flex items-center justify-center text-stone-500 hover:bg-stone-100"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="flex-1 overflow-y-auto px-5 py-4">
-              {plateEntries.length === 0 ? (
-                <div className="py-16 text-center">
-                  <ShoppingBag className="w-10 h-10 text-stone-300 mx-auto mb-3" />
-                  <p className="text-base font-semibold text-stone-700">Your plate is empty</p>
-                  <p className="text-sm text-stone-500 mt-1">
-                    Add items from the menu or create your own custom fusion.
-                  </p>
-                </div>
-              ) : (
-                <ul className="divide-y divide-stone-100">
-                  {plateEntries.map(({ item, quantity }) => (
-                    <li key={item.id} className="py-4 flex items-start justify-between gap-3">
-                      <div className="flex-1">
-                        <p className="text-sm font-semibold text-stone-900">{item.name}</p>
-                        <p className="text-xs text-stone-500 font-mono tabular-nums mt-0.5">
-                          ₹{item.price} each
-                        </p>
-                        <div className="mt-2.5 flex items-center gap-2">
-                          <div className="inline-flex items-center border border-stone-300 rounded-lg">
-                            <button
-                              type="button"
-                              aria-label={`Decrease ${item.name}`}
-                              onClick={() => addToPlate(item.id, -1)}
-                              className="w-9 h-9 flex items-center justify-center text-stone-700 hover:bg-stone-100 rounded-l-lg"
-                            >
-                              <Minus className="w-3.5 h-3.5" />
-                            </button>
-                            <span className="w-8 text-center text-xs font-mono tabular-nums font-bold">
-                              {quantity}
-                            </span>
-                            <button
-                              type="button"
-                              aria-label={`Increase ${item.name}`}
-                              onClick={() => addToPlate(item.id, 1)}
-                              className="w-9 h-9 flex items-center justify-center text-stone-700 hover:bg-stone-100 rounded-r-lg"
-                            >
-                              <Plus className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                          <button
-                            type="button"
-                            aria-label={`Remove ${item.name}`}
-                            onClick={() => removeFromPlate(item.id)}
-                            className="w-9 h-9 flex items-center justify-center text-stone-400 hover:text-red-600 rounded-lg"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        </div>
-                      </div>
-                      <span className="font-mono tabular-nums font-bold text-base text-stone-900">
-                        ₹{item.price * quantity}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
-
-            {plateEntries.length > 0 && (
-              <div className="p-5 border-t border-stone-200 bg-stone-50 space-y-4">
-                <div className="flex items-center justify-between">
-                  <span className="text-base font-semibold text-stone-800">Grand Total</span>
-                  <span className="text-2xl font-extrabold font-mono tabular-nums text-orange-600">
-                    ₹{plateTotal}
-                  </span>
-                </div>
+      {/* Slide-over Cart Drawer (Desktop right panel / Mobile bottom sheet) */}
+      <AnimatePresence>
+        {drawerOpen && (
+          <div className="fixed inset-0 z-50 flex items-end lg:items-stretch justify-end">
+            <motion.button
+              type="button"
+              aria-label="Close tray backdrop"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setDrawerOpen(false)}
+              className="absolute inset-0 bg-[#2B1810]/50 backdrop-blur-[2px]"
+            />
+            <motion.div
+              role="dialog"
+              aria-modal="true"
+              aria-label="Your Order Tray"
+              initial={{ y: '100%', x: 0 }}
+              animate={{ y: 0, x: 0 }}
+              exit={{ y: '100%', x: 0 }}
+              transition={{ type: 'spring', stiffness: 360, damping: 32 }}
+              className="relative w-full lg:max-w-md max-h-[85vh] lg:max-h-full bg-white rounded-t-3xl lg:rounded-t-none lg:rounded-l-3xl p-5 sm:p-6 shadow-2xl flex flex-col"
+            >
+              <div className="flex items-center justify-between pb-4 border-b border-[#E9DFD1] mb-3">
+                <h2 className="font-display text-xl font-bold text-[#2B1810] flex items-center gap-2">
+                  <ShoppingBag className="w-5 h-5 text-[#C85F1E]" />
+                  <span>Your Tray</span>
+                </h2>
                 <button
                   type="button"
-                  onClick={startCheckout}
-                  className="w-full h-12 rounded-xl bg-orange-600 text-white font-bold text-base hover:bg-orange-700 transition-colors flex items-center justify-center gap-2"
+                  aria-label="Close tray"
+                  onClick={() => setDrawerOpen(false)}
+                  className="w-10 h-10 rounded-xl flex items-center justify-center text-[#6B5347] hover:bg-[#FDF8F0] hover:text-[#2B1810]"
                 >
-                  PROCEED TO CHECKOUT
-                  <ArrowRight className="w-4 h-4" />
+                  <X className="w-5 h-5" />
                 </button>
               </div>
-            )}
+              <CartPanelContent
+                cartEntries={cartEntries}
+                cartCount={cartCount}
+                cartTotal={cartTotal}
+                confirmClear={confirmClear}
+                setConfirmClear={setConfirmClear}
+                onUpdateQuantity={updateQuantity}
+                onRemoveItem={removeItem}
+                onClearCart={clearCart}
+                onCheckout={openCheckout}
+                onBrowseMenu={() => scrollToSection('menu')}
+              />
+            </motion.div>
           </div>
-        </div>
-      )}
+        )}
+      </AnimatePresence>
+
+      {/* Subtle add-to-cart toast */}
+      <AnimatePresence>
+        {toastText && (
+          <motion.div
+            initial={{ opacity: 0, y: 16 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 12 }}
+            transition={{ duration: 0.2 }}
+            className="fixed bottom-20 lg:bottom-6 left-1/2 -translate-x-1/2 z-50 pointer-events-none px-4 py-2.5 rounded-xl bg-[#2B1810] text-[#FDF8F0] text-sm font-medium shadow-lg whitespace-nowrap"
+          >
+            {toastText}
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }

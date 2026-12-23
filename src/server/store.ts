@@ -2,10 +2,12 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import type {
   MenuItem,
   OrderItem,
+  OrderLifecycleStatus,
   OrderRecord,
   OrderSource,
   PaymentMethod,
   PaymentStatus,
+  PublicConfig,
 } from '../shared/types.js';
 
 interface DbMenuRow {
@@ -29,6 +31,7 @@ interface DbOrderRow {
   order_source: string;
   payment_method: string | null;
   payment_status: string;
+  order_status?: string | null;
   subtotal: number;
   total_amount: number;
   idempotency_key: string | null;
@@ -94,8 +97,23 @@ function mapOrderItemRow(row: DbOrderItemRow): OrderItem {
   };
 }
 
+function normalizeOrderStatus(
+  orderStatus: string | null | undefined,
+  paymentStatus: PaymentStatus,
+): OrderLifecycleStatus {
+  const val = String(orderStatus ?? '').trim().toLowerCase();
+  if (val === 'accepted') return 'Accepted';
+  if (val === 'preparing') return 'Preparing';
+  if (val === 'ready') return 'Ready';
+  if (val === 'completed') return 'Completed';
+  if (val === 'cancelled') return 'Cancelled';
+  if (paymentStatus === 'paid') return 'Completed';
+  return 'Pending';
+}
+
 function mapOrderRow(row: DbOrderRow, items: OrderItem[] = []): OrderRecord {
   const source = normalizeSource(row.order_source);
+  const paymentStatus = normalizePaymentStatus(row.payment_status);
   return {
     id: row.id,
     orderSequence: Number(row.order_sequence ?? 0),
@@ -107,7 +125,8 @@ function mapOrderRow(row: DbOrderRow, items: OrderItem[] = []): OrderRecord {
     totalAmount: Number(row.total_amount ?? 0),
     orderSource: source,
     paymentMethod: normalizePaymentMethod(row.payment_method),
-    paymentStatus: normalizePaymentStatus(row.payment_status),
+    paymentStatus,
+    orderStatus: normalizeOrderStatus(row.order_status, paymentStatus),
     acknowledged: source === 'counter',
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -121,6 +140,8 @@ export class StallStore {
   private readonly supabaseAnonKey: string;
   private readonly supabaseServiceKey: string;
   private readonly adminEmail: string;
+  private readonly upiId: string | null;
+  private readonly upiPayeeName: string | null;
 
   private supabaseAnon: SupabaseClient;
   private supabaseService: SupabaseClient;
@@ -138,6 +159,10 @@ export class StallStore {
       ''
     ).trim();
     this.adminEmail = process.env['ADMIN_EMAIL']?.trim().toLowerCase() ?? '';
+    const rawUpi = process.env['STALL_UPI_ID']?.trim() ?? '';
+    const rawPayee = process.env['STALL_UPI_NAME']?.trim() ?? '';
+    this.upiId = rawUpi && /^[a-zA-Z0-9._-]+@[a-zA-Z0-9._-]+$/.test(rawUpi) ? rawUpi : null;
+    this.upiPayeeName = this.upiId ? rawPayee || 'THE FOOD CORNER' : null;
 
     if (!this.supabaseUrl || !this.supabaseAnonKey || !this.supabaseServiceKey) {
       throw new Error(
@@ -154,10 +179,12 @@ export class StallStore {
     });
   }
 
-  getPublicConfig() {
+  getPublicConfig(): PublicConfig {
     return {
       supabaseUrl: this.supabaseUrl,
       supabaseAnonKey: this.supabaseAnonKey,
+      upiId: this.upiId,
+      upiPayeeName: this.upiPayeeName,
     };
   }
 
@@ -286,11 +313,16 @@ export class StallStore {
     customerName: string;
     customerMobile: string;
     items: Array<{ itemId: string; quantity: number }>;
+    paymentMethod?: 'cash' | 'upi';
     idempotencyKey: string;
   }): Promise<OrderRecord> {
     const cleanName = typeof input.customerName === 'string' ? input.customerName.trim() : '';
     const cleanMobile = typeof input.customerMobile === 'string' ? input.customerMobile.trim() : '';
     const cleanKey = typeof input.idempotencyKey === 'string' ? input.idempotencyKey.trim() : '';
+    const preferredMethod: 'cash' | 'upi' | null =
+      input.paymentMethod === 'cash' || input.paymentMethod === 'upi'
+        ? input.paymentMethod
+        : null;
 
     if (cleanName.length < 2 || cleanName.length > 60) {
       throw new ValidationError('Please enter a valid customer name (2–60 characters).', 400);
@@ -302,7 +334,7 @@ export class StallStore {
       throw new ValidationError('Valid UUID idempotency key is required.', 400);
     }
     if (!Array.isArray(input.items) || input.items.length === 0) {
-      throw new ValidationError('Please add at least one item to your plate.', 400);
+      throw new ValidationError('Please add at least one item to your cart.', 400);
     }
 
     const qtyByItem = new Map<string, number>();
@@ -339,6 +371,17 @@ export class StallStore {
     const orderId = String(rawRow.id ?? rawRow.order_id ?? '');
     if (!orderId) {
       throw new Error('Unexpected response from place_customer_order RPC.');
+    }
+
+    // Record customer's selected payment preference ONLY if order is still pending & unset
+    // (never modifies payment_status, prices, or totals).
+    if (preferredMethod) {
+      await this.supabaseService
+        .from('orders')
+        .update({ payment_method: preferredMethod, updated_at: new Date().toISOString() })
+        .eq('id', orderId)
+        .eq('payment_status', 'pending')
+        .is('payment_method', null);
     }
 
     // Read only this single newly created order & its items for the customer confirmation screen
